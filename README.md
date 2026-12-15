@@ -1,5 +1,7 @@
 # agento
 
+**Live:** https://agento-three.vercel.app
+
 Agentic chatbot built with LangGraph: web search, weather, stock prices, a calculator,
 PDF Q&A (RAG), and stock purchases that wait for human approval.
 
