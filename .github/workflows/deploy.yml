@@ -173,19 +173,16 @@ jobs:
           case "$VERCEL_ORG_ID" in team_*|[a-zA-Z0-9]*) ;; *) echo "::error::VERCEL_ORG_ID secret is empty"; exit 1;; esac
           case "$VERCEL_PROJECT_ID" in prj_*) ;; *) echo "::error::VERCEL_PROJECT_ID secret must start with prj_ (check for typos or extra spaces)"; exit 1;; esac
 
-          user=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" https://api.vercel.com/v2/user)
-          if [ "$user" != "200" ]; then
-            echo "::error::VERCEL_TOKEN was rejected by Vercel (HTTP $user): it is invalid, expired or revoked. Create a new token at https://vercel.com/account/tokens"
-            exit 1
-          fi
-
-          project=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+          # Check exactly what the deploy needs: access to this project in this team
+          body=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer $token" \
             "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID")
-          case "$project" in
+          code=$(printf '%s' "$body" | tail -n1)
+          reason=$(printf '%s' "$body" | sed '$d' | python3 -c "import sys,json; e=json.load(sys.stdin).get('error') or {}; print(e.get('code',''), '-', e.get('message',''))" 2>/dev/null || true)
+          case "$code" in
             200) echo "Vercel credentials OK" ;;
-            403) echo "::error::VERCEL_TOKEN is valid but has no access to team $VERCEL_ORG_ID. Create the token with its scope set to that team"; exit 1 ;;
-            404) echo "::error::Project not found: check VERCEL_PROJECT_ID and VERCEL_ORG_ID for typos"; exit 1 ;;
-            *)   echo "::error::Unexpected Vercel API response (HTTP $project) when checking the project"; exit 1 ;;
+            401|403) echo "::error::Vercel refused VERCEL_TOKEN for team $VERCEL_ORG_ID (HTTP $code: $reason). Create a new token at https://vercel.com/account/tokens with scope 'mavenous' and save it as the VERCEL_TOKEN secret"; exit 1 ;;
+            404) echo "::error::Project not found (HTTP 404: $reason): check VERCEL_PROJECT_ID and VERCEL_ORG_ID for typos"; exit 1 ;;
+            *)   echo "::error::Unexpected Vercel API response (HTTP $code: $reason)"; exit 1 ;;
           esac
           echo "::add-mask::$token"
           echo "VERCEL_TOKEN=$token" >> "$GITHUB_ENV"
