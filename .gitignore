@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Agentic chatbot local data
+chatbot.db
+chatbot.db-*
+faiss_db/
+data/
+
+# Vercel CLI link (contains project ids)
+.vercel/
+.vercel
+.env*

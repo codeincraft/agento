@@ -1,20 +1,24 @@
+# Only what backend.py / server.py / thread_store.py import
 langgraph
-langchain-openai
-langchain-groq
-python-dotenv
-pydantic
-langchain-google-genai
-langchain
-pandas
-litellm
-langchain-litellm
-tavily-python
-streamlit
-langchainhub
-streamlit
-langgraph-checkpoint-sqlite
-langchain-tavily
+langchain-core
 langchain-community
+langchain-text-splitters
+langchain-groq
+langchain-google-genai
+langchain-tavily
+langgraph-checkpoint-sqlite
 faiss-cpu
 pypdf
-langchain-text-splitters
+requests
+python-dotenv
+pydantic
+
+# Web server for the TypeScript UI
+fastapi
+uvicorn[standard]
+python-multipart
+
+# Postgres storage (used when DATABASE_URL is set, e.g. Neon on Vercel)
+langgraph-checkpoint-postgres
+psycopg[binary]
+psycopg-pool

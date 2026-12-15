@@ -1,0 +1,14 @@
+# Never upload secrets or local data to Vercel
+.env
+.env.*
+chatbot.db
+chatbot.db-*
+faiss_db/
+data/
+
+# Rebuilt inside the Docker image
+**/node_modules
+frontend/dist
+**/__pycache__
+.vscode
+.DS_Store

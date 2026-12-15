@@ -1,0 +1,20 @@
+# Secrets: pass them at runtime with --env-file instead
+.env
+.env.*
+
+# Local data: mount a volume at /app/data instead
+chatbot.db
+chatbot.db-*
+faiss_db/
+data/
+
+# Build artifacts and tooling
+**/node_modules
+frontend/dist
+**/__pycache__
+*.pyc
+.git
+.github
+.vscode
+.DS_Store
+.vercel

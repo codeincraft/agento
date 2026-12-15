@@ -1,0 +1,185 @@
+# CI/CD for the Agentic Chatbot
+#
+# Pull request to main → test the backend, build the UI, build + smoke-test the Docker image
+# Push to main         → all of the above, then push the image to Docker Hub (optional)
+#                        and deploy the same Dockerfile to Vercel production
+#
+# GitHub secrets (Settings → Secrets and variables → Actions):
+#   VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID   required for the Vercel deploy
+#   DOCKER_USERNAME, DOCKER_PASSWORD                  optional: push the image to Docker Hub
+#
+# App secrets (Groq, Google, Tavily, ..., DATABASE_URL, PORT) live in the Vercel
+# project's Environment Variables, not in GitHub. See the README.
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: agentic-chatbot
+
+jobs:
+  backend:
+    name: Backend checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Smoke test the API
+        env:
+          # Dummy keys: the test starts the app without calling any AI service
+          GROQ_API_KEY: ci-dummy
+          GOOGLE_API_KEY: ci-dummy
+          TAVILY_API_KEY: ci-dummy
+          DATA_DIR: ${{ runner.temp }}/data
+        run: |
+          python - <<'PY'
+          from fastapi.testclient import TestClient
+          import server, thread_store
+
+          client = TestClient(server.app)
+          assert client.get("/api/threads").status_code == 200
+          assert client.get("/api/random-name").json()["title"]
+
+          thread = thread_store.create_thread(first_message="Plan my trip to Lagos. Then book it.")
+          assert thread["title"] == "Plan my trip to Lagos", thread["title"]
+          assert client.patch(f"/api/threads/{thread['id']}", json={"title": "Trip"}).json()["title"] == "Trip"
+          assert client.delete(f"/api/threads/{thread['id']}").status_code == 204
+          print("API smoke test passed")
+          PY
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - name: Type-check and build
+        run: npm run build
+
+  docker:
+    name: Docker image
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    env:
+      DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test the container
+        run: |
+          docker run -d --name app -p 8000:8000 \
+            -e GROQ_API_KEY=ci-dummy -e GOOGLE_API_KEY=ci-dummy -e TAVILY_API_KEY=ci-dummy \
+            ${{ env.IMAGE_NAME }}:ci
+          for i in $(seq 1 30); do
+            if curl -fs http://localhost:8000/api/threads > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -fs http://localhost:8000/api/threads
+          curl -fs http://localhost:8000/ | grep -q '<div id="root">'
+          echo "Container smoke test passed"
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker logs app || true
+
+      - name: Log in to Docker Hub
+        if: github.event_name == 'push' && env.DOCKER_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Push image to Docker Hub
+        if: github.event_name == 'push' && env.DOCKER_USERNAME != ''
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+
+  deploy:
+    name: Deploy to Vercel
+    needs: docker
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      HAS_VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN != '' }}
+    steps:
+      - name: Skip when Vercel secrets are not configured
+        if: env.HAS_VERCEL_TOKEN != 'true'
+        run: echo "::warning::VERCEL_TOKEN secret is not set; skipping the Vercel deploy. See README → Deploy to Vercel."
+
+      - uses: actions/checkout@v4
+        if: env.HAS_VERCEL_TOKEN == 'true'
+
+      - uses: actions/setup-node@v4
+        if: env.HAS_VERCEL_TOKEN == 'true'
+        with:
+          node-version: 22
+
+      - name: Install Vercel CLI
+        if: env.HAS_VERCEL_TOKEN == 'true'
+        run: npm install --global vercel@latest
+
+      - name: Pull Vercel project settings
+        if: env.HAS_VERCEL_TOKEN == 'true'
+        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+
+      # Vercel builds the Dockerfile itself (container runtime), so no --prebuilt here
+      - name: Deploy to production
+        if: env.HAS_VERCEL_TOKEN == 'true'
+        id: deploy
+        run: |
+          url=$(vercel deploy --prod --yes --token=${{ secrets.VERCEL_TOKEN }})
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployed: $url" >> "$GITHUB_STEP_SUMMARY"
