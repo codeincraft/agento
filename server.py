@@ -264,7 +264,7 @@ async def upload_pdf(file: UploadFile = File(...)):
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temporary_file:
             temporary_file.write(await file.read())
             temporary_path = temporary_file.name
-        ingest_rag_document(temporary_path)
+        ingest_rag_document(temporary_path, filename=file.filename)
     except Exception as error:
         raise HTTPException(500, f"PDF processing failed: {error}")
     finally:

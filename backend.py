@@ -65,10 +65,26 @@ if db.USE_POSTGRES:
         f"CREATE TABLE IF NOT EXISTS rag_index (id INTEGER PRIMARY KEY, data {db.BLOB} NOT NULL)"
     )
 
+# Which PDF is currently indexed, so the model can be told it exists
+db.execute(
+    "CREATE TABLE IF NOT EXISTS rag_meta (id INTEGER PRIMARY KEY, filename TEXT NOT NULL, uploaded_at TEXT NOT NULL)"
+)
+
 _index_cache: dict[str, Any] = {}
 
 
-def ingest_rag_document(file_path):
+def current_document() -> str | None:
+    """Name of the uploaded PDF, or None if nothing has been uploaded."""
+    row = db.execute("SELECT filename FROM rag_meta WHERE id = 1", fetch="one")
+    if row:
+        return row["filename"]
+    # PDFs indexed before rag_meta existed (local faiss_db folder only)
+    if not db.USE_POSTGRES and os.path.exists(FAISS_DB_PATH):
+        return "an uploaded PDF"
+    return None
+
+
+def ingest_rag_document(file_path, filename: str | None = None):
     loader = PyPDFLoader(file_path)
     docs = loader.load()
     splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
@@ -84,6 +100,12 @@ def ingest_rag_document(file_path):
     else:
         vector_store.save_local(FAISS_DB_PATH)
     _index_cache.clear()
+
+    db.execute(
+        "INSERT INTO rag_meta (id, filename, uploaded_at) VALUES (1, %s, %s) "
+        "ON CONFLICT (id) DO UPDATE SET filename = EXCLUDED.filename, uploaded_at = EXCLUDED.uploaded_at",
+        (filename or os.path.basename(file_path), date.today().isoformat()),
+    )
 
 
 def _load_vector_store():
@@ -478,6 +500,20 @@ def fit_to_token_budget(messages: list[BaseMessage]) -> list[BaseMessage]:
     return trimmed
 
 
+def _document_notice() -> list[SystemMessage]:
+    """Tell the model a PDF is available; the upload happens outside the chat."""
+    try:
+        document = current_document()
+    except Exception:
+        return []
+    if not document:
+        return []
+    return [SystemMessage(content=(
+        f"The user has uploaded a PDF: \"{document}\". For any question about a PDF, document, "
+        "file, report or its contents, call `rag_tool` first. Never say that no PDF was uploaded."
+    ))]
+
+
 def _final_answer_prompt(messages: list[BaseMessage]) -> list[BaseMessage]:
     """
     The same conversation with tool calls flattened into plain text, so the
@@ -535,6 +571,7 @@ def chat_node(state: ChatState):
     messages = [
         system_message,
         SystemMessage(content=f"Today's date is {date.today():%A, %d %B %Y}."),
+        *_document_notice(),
         *history,
     ]
 
