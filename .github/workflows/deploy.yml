@@ -35,9 +35,9 @@ jobs:
     name: Backend checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -75,9 +75,9 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -94,7 +94,7 @@ jobs:
     env:
       DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: docker/setup-buildx-action@v3
 
@@ -159,10 +159,38 @@ jobs:
         if: env.HAS_VERCEL_TOKEN != 'true'
         run: echo "::warning::VERCEL_TOKEN secret is not set; skipping the Vercel deploy. See README → Deploy to Vercel."
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: env.HAS_VERCEL_TOKEN == 'true'
 
-      - uses: actions/setup-node@v4
+      # Fail early with a readable message (shown as an annotation) instead of a bare CLI exit code
+      - name: Check Vercel credentials
+        if: env.HAS_VERCEL_TOKEN == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          token=$(printf '%s' "$VERCEL_TOKEN" | tr -d '[:space:]')
+          [ "$token" != "$VERCEL_TOKEN" ] && echo "::warning::VERCEL_TOKEN contains spaces or line breaks; they were stripped. Consider re-saving the secret."
+          case "$VERCEL_ORG_ID" in team_*|[a-zA-Z0-9]*) ;; *) echo "::error::VERCEL_ORG_ID secret is empty"; exit 1;; esac
+          case "$VERCEL_PROJECT_ID" in prj_*) ;; *) echo "::error::VERCEL_PROJECT_ID secret must start with prj_ (check for typos or extra spaces)"; exit 1;; esac
+
+          user=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" https://api.vercel.com/v2/user)
+          if [ "$user" != "200" ]; then
+            echo "::error::VERCEL_TOKEN was rejected by Vercel (HTTP $user): it is invalid, expired or revoked. Create a new token at https://vercel.com/account/tokens"
+            exit 1
+          fi
+
+          project=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+            "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID")
+          case "$project" in
+            200) echo "Vercel credentials OK" ;;
+            403) echo "::error::VERCEL_TOKEN is valid but has no access to team $VERCEL_ORG_ID. Create the token with its scope set to that team"; exit 1 ;;
+            404) echo "::error::Project not found: check VERCEL_PROJECT_ID and VERCEL_ORG_ID for typos"; exit 1 ;;
+            *)   echo "::error::Unexpected Vercel API response (HTTP $project) when checking the project"; exit 1 ;;
+          esac
+          echo "::add-mask::$token"
+          echo "VERCEL_TOKEN=$token" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v5
         if: env.HAS_VERCEL_TOKEN == 'true'
         with:
           node-version: 22
@@ -171,15 +199,27 @@ jobs:
         if: env.HAS_VERCEL_TOKEN == 'true'
         run: npm install --global vercel@latest
 
+      # The CLI reads VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID from the environment
       - name: Pull Vercel project settings
         if: env.HAS_VERCEL_TOKEN == 'true'
-        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+        run: vercel pull --yes --environment=production
 
       # Vercel builds the Dockerfile itself (container runtime), so no --prebuilt here
       - name: Deploy to production
         if: env.HAS_VERCEL_TOKEN == 'true'
         id: deploy
         run: |
-          url=$(vercel deploy --prod --yes --token=${{ secrets.VERCEL_TOKEN }})
+          url=$(vercel deploy --prod --yes)
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Deployed: $url" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the deployment responds
+        if: env.HAS_VERCEL_TOKEN == 'true'
+        run: |
+          for i in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://agento-three.vercel.app/api/threads)
+            [ "$code" = "200" ] && { echo "Production is up"; exit 0; }
+            sleep 10
+          done
+          echo "::error::https://agento-three.vercel.app/api/threads returned HTTP $code after deploy"
+          exit 1
