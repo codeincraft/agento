@@ -17,6 +17,7 @@ import streamlit as st
 import uuid
 import tempfile
 import os
+# import environ()
 
 
 # Generate a unique thread ID for each new conversation
