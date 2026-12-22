@@ -18,6 +18,8 @@ import uuid
 import tempfile
 import os
 # import environ()
+# import lib 
+# import numpy
 
 
 # Generate a unique thread ID for each new conversation
